@@ -1,5 +1,7 @@
 @file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.graphics.ImageBitmap
@@ -171,8 +173,12 @@ private fun Screen(s: String, ask: (Pair<String, (String) -> Unit>) -> Unit) {
                 val active = if (video) Engine.videos else Engine.songs
                 val blank = if (video) Engine.videoUrl.isBlank() else Engine.songs.query.isBlank()
                 if (blank && active.items.isEmpty() && Engine.recent.isNotEmpty()) {
-                    if (Engine.recent.any { it.trackId != null }) item { BatchHeader(ask) }
-                    items(Engine.recent, key = { "r${it.key}" }) { BatchRow(it, ask) }
+                    items(Engine.recent.groupBy { it.group }.toList(), key = { it.first }) { (group, songs) ->
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(pal.card2.copy(alpha = 0.55f)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (songs.all { it.trackId != null || it.error != null } && songs.any { it.trackId != null }) BatchHeader(group, songs, ask)
+                            songs.forEach { key(it.key) { BatchRow(it, ask) } }
+                        }
+                    }
                 }
                 feed(active)
             }
@@ -190,7 +196,12 @@ private fun Screen(s: String, ask: (Pair<String, (String) -> Unit>) -> Unit) {
 
 private fun LazyListScope.feed(f: Feed) {
     if (f.status.isNotEmpty()) item { Text(f.status, color = pal.muted) }
-    items(f.items) { FoundRow(it, f.video) }
+    items(f.items) { found ->
+        Column {
+            FoundRow(found, f.video, "${f.cmd}-${f.request}")
+            if (f.video && Engine.probed == found.url) Qualities()
+        }
+    }
     // з'являється на екрані лише внизу списку, тоді й підвантажує далі
     if (f.items.isNotEmpty() && !f.end) item(key = "more") {
         LaunchedEffect(f.items.size) { Engine.more(f) }
@@ -213,9 +224,11 @@ private fun Thumb(id: String) {
 }
 
 @Composable
-private fun FoundRow(f: Found, video: Boolean) {
+private fun FoundRow(f: Found, video: Boolean, group: String) {
+    val loading = Engine.recent.firstOrNull { it.source == f.id && it.trackId == null && it.error == null && !it.done }
+    Column(Modifier.clip(RoundedCornerShape(12.dp)).background(pal.card)) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(pal.card)
+        Modifier.fillMaxWidth()
             .clickable { if (video) Engine.probe(f.url) else Engine.preview(f) }.padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -228,7 +241,23 @@ private fun FoundRow(f: Found, video: Boolean) {
         if (!video) {
             if (Engine.preparing == f.id) CircularProgressIndicator(Modifier.size(20.dp))
             if (Library.tracks.any { it.id == f.id }) Icon(Icons.Filled.Check, null, tint = btn)
-            else Btn(Icons.Filled.Download) { Engine.download(f) }
+            else Btn(Icons.Filled.Download) { Engine.download(f, group) }
+        }
+    }
+    if (!video && loading != null) Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) { Bar(loading.percent / 100f) }
+    }
+}
+
+@Composable
+private fun Qualities() {
+    Column(Modifier.padding(top = 6.dp)) {
+        if (Engine.heights.isEmpty()) Text(Engine.videoMessage, color = pal.muted)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Engine.heights.forEach { h ->
+                Button({ pickFolder(Library.videoDir)?.let { Engine.video(h, it) } }, Modifier.weight(1f), contentPadding = PaddingValues(0.dp)) {
+                    Text("${h}p", fontSize = 11.sp, maxLines = 1)
+                }
+            }
         }
     }
 }
@@ -281,22 +310,16 @@ private fun SearchFields() {
             if (video) Engine.videoUrl else Engine.songs.query,
             { Engine.type(it) }, fill, Modifier.pasteImage { photos(listOf(it)) },
             trailing = {
-                Row(Modifier.padding(end = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(end = 8.dp).pointerHoverIcon(PointerIcon.Default, overrideDescendants = true), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Btn(Icons.Filled.Close, pal.muted) { Engine.clearField() }
-                    Btn(Icons.Filled.Image) { photos(pickPhotos()) }
+                    Btn(Icons.Filled.Image, pal.muted) { photos(pickPhotos()) }
                     Btn(Icons.Filled.Videocam, if (video) pal.text else btn) { Engine.videoMode = !video }
                 }
             },
         ) { Engine.enter() }
-        if (video) {
-            if (Engine.videoMessage.isNotEmpty()) Text(Engine.videoMessage, color = pal.muted)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Engine.heights.forEach { h ->
-                    Button({ pickFolder(Library.dir.parentFile)?.let { Engine.video(h, it) } }, Modifier.weight(1f), contentPadding = PaddingValues(0.dp)) {
-                        Text("${h}p", fontSize = 11.sp, maxLines = 1)
-                    }
-                }
-            }
+        if (video && Engine.videos.items.none { it.url == Engine.probed } && (Engine.videoMessage.isNotEmpty() || Engine.heights.isNotEmpty())) {
+            if (Engine.heights.isNotEmpty()) Text(Engine.videoMessage, color = pal.muted)
+            Qualities()
         }
         if (Gemini.message.isNotEmpty()) Text(Gemini.message, color = live)
     }
@@ -317,7 +340,10 @@ private fun BatchRow(item: BatchItem, ask: (Pair<String, (String) -> Unit>) -> U
             if (item.error != null) Btn(Icons.Filled.Delete, color) { Engine.removeRecent(item.key) }
         }
         if (item.error != null) Text(item.error, color = color, fontSize = 12.sp, maxLines = 2)
-        else if (!item.done) Bar(item.percent / 100f)
+        else if (item.trackId == null) {
+            Text(if (item.done) "Завантажено" else "Завантаження ${item.percent}%", color = pal.muted, fontSize = 12.sp)
+            if (!item.done) Bar(item.percent / 100f)
+        }
     }
 }
 
@@ -328,10 +354,9 @@ private fun Btn(icon: ImageVector, tint: Color = btn, onClick: () -> Unit) {
 
 
 @Composable
-private fun Card(onClick: () -> Unit, icon: ImageVector = Icons.Filled.MusicNote, small: Boolean = true, onMenu: () -> Unit = {}, content: @Composable RowScope.() -> Unit) {
+private fun Card(onClick: () -> Unit, icon: ImageVector = Icons.Filled.MusicNote, small: Boolean = true, content: @Composable RowScope.() -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(if (small) 12.dp else 20.dp)).background(pal.card)
-            .onClick(matcher = PointerMatcher.mouse(PointerButton.Secondary), onClick = onMenu)
             .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = if (small) 4.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -446,12 +471,13 @@ private fun Settings() {
                 Switch(Library.neon, { Library.neon = it; Library.save() })
             }
         }
-        Section("Папка для пісень") {
+        Section("Папка завантажень") {
+            Text("Папка для пісень", color = pal.text)
             Text(Library.dir.path, color = pal.muted)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button({ pickFolder(Library.dir)?.let { Library.dir = it; Library.save(); Library.scan() } }) { Text("Папка за замовчуванням") }
-                Button({ Library.scan() }) { Text("Сканувати") }
-            }
+            Button({ pickFolder(Library.dir)?.let { Library.dir = it; Library.save(); Library.scan() } }) { Text("Папка за замовчуванням") }
+            Text("Папка для відео", color = pal.text)
+            Text(Library.videoDir.path, color = pal.muted)
+            Button({ pickFolder(Library.videoDir)?.let { Library.videoDir = it; Library.save() } }) { Text("Папка за замовчуванням") }
         }
         Section("Ключ Gemini") {
             var key by remember { mutableStateOf(Gemini.key) }
@@ -467,8 +493,8 @@ private fun Settings() {
 }
 
 @Composable
-private fun BatchHeader(ask: (Pair<String, (String) -> Unit>) -> Unit) {
-    val done = Engine.recent.mapNotNull { item -> Library.tracks.find { it.id == item.trackId } }
+private fun BatchHeader(group: String, songs: List<BatchItem>, ask: (Pair<String, (String) -> Unit>) -> Unit) {
+    val done = songs.mapNotNull { item -> Library.tracks.find { it.id == item.trackId } }
     var menu by remember { mutableStateOf(false) }
     var sure by remember { mutableStateOf(false) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -487,7 +513,7 @@ private fun BatchHeader(ask: (Pair<String, (String) -> Unit>) -> Unit) {
             if (!sure) sure = true else {
                 if (done.any { it.id == Player.current?.id }) Player.stop()
                 done.forEach(Library::delete)
-                Engine.clearBatch()
+                Engine.clearGroup(group)
             }
         }) { Text(if (sure) "Точно видалити?" else "Видалити") }
     }
@@ -499,16 +525,23 @@ private fun PlayerBar(onSettings: () -> Unit, onSearch: () -> Unit, onNew: () ->
     Column(Modifier.width(380.dp).fillMaxHeight().background(pal.card).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Btn(Icons.Filled.PlaylistAdd, onClick = onNew)
-            IconButton(onSearch, Modifier.size(56.dp)) { Icon(Icons.Filled.Public, null, Modifier.size(34.dp), tint = btn) }
+            IconButton(onSearch, Modifier.size(56.dp)) { Icon(Icons.Filled.TravelExplore, null, Modifier.size(34.dp), tint = btn) }
             Btn(Icons.Filled.Settings, onClick = onSettings)
         }
         Bar(Library.volume, onChange = { Player.volume(it) }, onDone = { Library.save() })
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             Image(painterResource("cover.jpg"), null, Modifier.sizeIn(maxWidth = 280.dp, maxHeight = 280.dp).aspectRatio(1f).clip(RoundedCornerShape(24.dp)))
         }
-        Text(Player.current?.title ?: "", color = live, fontSize = 18.sp, maxLines = 1, modifier = Modifier.padding(top = 16.dp).basicMarquee())
+        Text(
+            Player.current?.title ?: "", color = if (pal.card.luminance() > 0.5f) Color.Black else Color.White,
+            fontSize = 18.sp, maxLines = 1, modifier = Modifier.padding(top = 8.dp, bottom = 10.dp).basicMarquee(),
+        )
         Seek()
-        Player.current?.let { Text(clock((Player.position * Durations.of(it.file)).toInt()) + " / " + clock(Durations.of(it.file)), color = pal.muted, fontSize = 12.sp) }
+        val total = Player.current?.let { Durations.of(it.file) } ?: 0
+        Row(Modifier.fillMaxWidth().offset(y = (-5).dp), Arrangement.SpaceBetween) {
+            Text(if (total > 0) clock((Player.position * total).toInt()).ifEmpty { "0:00" } else "", color = pal.muted, fontSize = 12.sp)
+            Text(clock(total), color = pal.muted, fontSize = 12.sp)
+        }
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Btn(Icons.Filled.Search) { Nav.go(FIND) }
             Btn(Icons.Filled.SkipPrevious) { Player.step(-1) }

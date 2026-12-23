@@ -9,6 +9,7 @@ object Library {
     val home = File(System.getProperty("user.home"), "Music/maxannmussic").apply { mkdirs() }
     private val db = File(home, "library.json")
     var dir by mutableStateOf(home)
+    var videoDir by mutableStateOf(File(System.getProperty("user.home"), "Videos"))
     var neon by mutableStateOf(false)
     var button by mutableStateOf(-1)
     var volume by mutableStateOf(1f)
@@ -28,6 +29,7 @@ object Library {
         button = o.optInt("button", -1)
         volume = o.optDouble("volume", 1.0).toFloat()
         dir = o.optString("dir").takeIf { it.isNotEmpty() }?.let(::File)?.takeIf { it.isDirectory } ?: home
+        o.optString("videoDir").takeIf { it.isNotEmpty() }?.let { videoDir = File(it) }
         val t = o.optJSONObject("tracks") ?: JSONObject()
         val known = t.keySet().map { Track(it, t.getJSONObject(it).getString("title"), home.resolve(t.getJSONObject(it).getString("file")).path) }
             .filter { File(it.file).isFile }
@@ -45,7 +47,7 @@ object Library {
         tracks.forEach { t.put(it.id, JSONObject().put("title", it.title).put("file", it.file)) }
         val l = JSONObject()
         lists.forEach { (k, v) -> l.put(k, JSONArray(v)) }
-        db.writeText(JSONObject().put("tracks", t).put("lists", l).put("theme", theme).put("bright", bright).put("neon", neon).put("button", button).put("volume", volume.toDouble()).put("dir", dir.path).toString(1))
+        db.writeText(JSONObject().put("tracks", t).put("lists", l).put("theme", theme).put("bright", bright).put("neon", neon).put("button", button).put("volume", volume.toDouble()).put("dir", dir.path).put("videoDir", videoDir.path).toString(1))
     }
 
     fun add(t: Track) { tracks = tracks.filter { it.id != t.id && it.file != t.file } + t; save() }

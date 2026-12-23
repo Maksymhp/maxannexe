@@ -8,7 +8,7 @@ import javax.swing.SwingUtilities
 import kotlin.concurrent.thread
 
 data class Found(val id: String, val title: String, val url: String, val duration: Int, val channel: String)
-data class BatchItem(val key: Int, val title: String, val percent: Int = 0, val trackId: String? = null, val done: Boolean = false, val error: String? = null)
+data class BatchItem(val key: Int, val title: String, val percent: Int = 0, val trackId: String? = null, val done: Boolean = false, val error: String? = null, val group: String = "", val source: String = "")
 
 /** Один список результатів із підвантаженням. */
 class Feed(val cmd: String, val video: Boolean = false) {
@@ -51,7 +51,8 @@ object Engine {
         private set
     var heights by mutableStateOf(listOf<Int>())
         private set
-    private var probed = ""
+    var probed by mutableStateOf("")
+        private set
     private var videoTitle = ""
     private var nextKey = 0
     private val pool = Executors.newFixedThreadPool(3) { r -> Thread(r).apply { isDaemon = true } }
@@ -163,15 +164,15 @@ object Engine {
         }
     }
 
-    private fun add(title: String): Int {
+    private fun add(title: String, group: String, source: String = ""): Int {
         val key = nextKey++
-        recent = listOf(BatchItem(key, title)) + recent
+        recent = listOf(BatchItem(key, title, group = group, source = source)) + recent
         return key
     }
 
     private fun change(key: Int, edit: (BatchItem) -> BatchItem) = ui { recent = recent.map { if (it.key == key) edit(it) else it } }
     fun removeRecent(key: Int) { recent = recent.filter { it.key != key } }
-    fun clearBatch() { recent = emptyList() }
+    fun clearGroup(group: String) { recent = recent.filter { it.group != group } }
 
     /** Завантажує пісню; викликати лише з фонового потоку. */
     private fun fetch(f: Found, key: Int) {
@@ -189,17 +190,18 @@ object Engine {
 
     private fun failed(key: Int, e: Throwable) = change(key) { it.copy(error = e.message ?: "Не вдалося") }
 
-    fun download(f: Found) {
+    fun download(f: Found, group: String) {
         if (recent.any { it.title == f.title && it.error == null && it.trackId == null }) return
-        val key = add(f.title)
+        val key = add(f.title, group, f.id)
         pool.execute { runCatching { fetch(f, key) }.onFailure { failed(key, it) } }
     }
 
     fun batch(photos: List<File>) {
         songs.query = ""; songs.clear()
         Gemini.message = ""
+        val group = "photo-${nextKey}"
         photos.forEach { photo ->
-            val key = add("Розпізнаю…")
+            val key = add("Розпізнаю…", group)
             pool.execute {
                 runCatching {
                     val best = match(photo).first()
@@ -211,7 +213,7 @@ object Engine {
     }
 
     fun video(height: Int, folder: File) {
-        val key = add(videoTitle)
+        val key = add(videoTitle, "video-$nextKey")
         val cmd = JSONObject().put("cmd", "video").put("url", probed).put("height", height).put("out", folder.path)
         heights = emptyList()
         videoMessage = ""
