@@ -9,6 +9,11 @@ dependencies {
     implementation(compose.material3)
     implementation(compose.materialIconsExtended)
     implementation("org.json:json:20240303")
+    implementation("net.java.dev.jna:jna:5.14.0")
+    for (m in listOf("lwjgl", "lwjgl-tinyfd")) {
+        implementation("org.lwjgl:$m:3.3.4")
+        runtimeOnly("org.lwjgl:$m:3.3.4:natives-windows")
+    }
     for (m in listOf("base", "graphics", "media")) implementation("org.openjfx:javafx-$m:21.0.5:win")
 }
 

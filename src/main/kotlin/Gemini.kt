@@ -40,7 +40,8 @@ object Gemini {
             .put(JSONObject().put("inline_data", JSONObject().put("mime_type", mime).put("data", data)))
         val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", parts))).put("generationConfig", JSONObject().put("temperature", 0).put("responseMimeType", "application/json")).toString()
         var last = ""
-        for (model in listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")) {
+        for (model in List(3) { listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite") }.flatten()) {
+            if (last == "HTTP 503" || last == "HTTP 429") Thread.sleep(1500)
             val request = HttpRequest.newBuilder(URI("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"))
                 .header("Content-Type", "application/json").header("x-goog-api-key", key)
                 .timeout(java.time.Duration.ofSeconds(60)).POST(HttpRequest.BodyPublishers.ofString(body)).build()

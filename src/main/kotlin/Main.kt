@@ -1,5 +1,13 @@
-@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.foundation.DarkDefaultContextMenuRepresentation
+import androidx.compose.foundation.LocalContextMenuRepresentation
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.foundation.lazy.LazyListScope
@@ -59,7 +67,9 @@ private val pal get() = (if (Library.neon) NEON_PALETTES else PALETTES)[Library.
 private val btn get() = if (Library.button < 0) pal.accent
     else if (Library.neon) NEON_BUTTONS[Library.button] else if (Library.button < 6) PALETTES[Library.button].accent
     else if (Library.button == 6) Color.White else Color.Black
-private val live get() = BRIGHTS[Library.bright]
+private val DOTS get() = PALETTES.take(6).map { it.accent } + Color.White + Color.Black
+private val live get() = DOTS[Library.bright.coerceIn(0, 7)]
+private const val VIDEOS = "Відео"
 private const val HOME = ""
 private const val ALL = "*"
 private const val SETTINGS = "?"
@@ -82,6 +92,10 @@ private fun clock(sec: Int) = if (sec <= 0) "" else "%d:%02d".format(sec / 60, s
 
 fun main() {
     javax.swing.UIManager.setLookAndFeel(javax.swing.UIManager.getSystemLookAndFeelClassName())
+    darkDialogs()
+    java.awt.Toolkit.getDefaultToolkit().addAWTEventListener({ e ->
+        if (e is java.awt.event.MouseEvent && e.id == java.awt.event.MouseEvent.MOUSE_PRESSED && e.button == 4) Nav.back()
+    }, java.awt.AWTEvent.MOUSE_EVENT_MASK)
     Library.scan()
     application {
         Window(
@@ -94,7 +108,10 @@ fun main() {
                 if (back) Nav.back()
                 back
             },
-        ) { App() }
+        ) {
+            LaunchedEffect(Unit) { darkTitle(window) }
+            CompositionLocalProvider(LocalContextMenuRepresentation provides DarkDefaultContextMenuRepresentation) { App() }
+        }
     }
 }
 
@@ -104,7 +121,7 @@ fun App() {
     var lastSearchClick by remember { mutableStateOf(0L) }
     val onAsk: (Pair<String, (String) -> Unit>) -> Unit = { ask = it }
     MaterialTheme(colorScheme = darkColorScheme(primary = btn, onPrimary = if (btn.luminance() > 0.4f) Color.Black else Color.White, surface = pal.card, onSurface = pal.text, onSurfaceVariant = pal.muted)) {
-        Row(Modifier.fillMaxSize().background(pal.bg).onClick(matcher = PointerMatcher.mouse(PointerButton.Back)) { Nav.back() }) {
+        Row(Modifier.fillMaxSize().background(pal.bg)) {
             Box(Modifier.weight(1f).fillMaxHeight()) { key(Nav.screen) { Screen(Nav.screen, onAsk) } }
             PlayerBar(
                 onSettings = { Nav.go(SETTINGS) },
@@ -137,6 +154,8 @@ private fun Screen(s: String, ask: (Pair<String, (String) -> Unit>) -> Unit) {
     LaunchedEffect(Unit) { fade.animateTo(1f, tween(120)) }
     val list = rememberLazyListState()
     var filter by remember { mutableStateOf("") }
+    var picked by remember { mutableStateOf(setOf<String>()) }
+    var pickedMenu by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (s == NOW) list.scrollToItem(Player.queue.indexOfFirst { it.id == Player.current?.id }.coerceAtLeast(0))
     }
@@ -146,12 +165,18 @@ private fun Screen(s: String, ask: (Pair<String, (String) -> Unit>) -> Unit) {
                 if (s != HOME) Btn(Icons.Filled.ArrowBack) { Nav.back() }
                 val title = when (s) { HOME -> "Maxann"; ALL -> "Вся музика"; SETTINGS -> "Налаштування"; NET -> "Пошук"; NOW -> "Зараз грає"; CHARTS -> "Чарти"; FIND -> "Мої пісні"; else -> s }
                 Text(title, Modifier.weight(1f), color = pal.text, fontSize = 24.sp)
-                if (s == ALL || s == FAV || s in Library.lists) Btn(Icons.Filled.Shuffle, if (Player.shuffle) btn else pal.muted) { Player.shuffle = !Player.shuffle }
+                val chosen = Library.tracks.filter { it.id in picked }
+                if (chosen.isNotEmpty()) Box {
+                    Btn(Icons.Filled.MoreVert) { pickedMenu = true }
+                    TrackMenu(pickedMenu, DpOffset.Zero, chosen, s, ask) { pickedMenu = false }
+                }
+                if (s == ALL || s == VIDEOS || s == FAV || s in Library.lists) Btn(Icons.Filled.Shuffle, if (Player.shuffle) btn else pal.muted) { Player.shuffle = !Player.shuffle }
             }
         }
         when (s) {
             HOME -> {
-                item { Folder("Вся музика", Library.tracks.size) { Nav.go(ALL) } }
+                item { Folder("Вся музика", Library.tracks.count { !it.video }) { Nav.go(ALL) } }
+                item { Folder(VIDEOS, Library.tracks.count { it.video }) { Nav.go(VIDEOS) } }
                 item { Folder(FAV, Library.lists[FAV]?.size ?: 0) { Nav.go(FAV) } }
                 item { Folder("Чарти", null) { Nav.go(CHARTS); if (Engine.charts.items.isEmpty()) Engine.load(Engine.charts) } }
                 items(Library.lists.keys.filter { it != FAV }) { n -> Folder(n, Library.lists[n]?.size ?: 0) { Nav.go(n) } }
@@ -171,11 +196,10 @@ private fun Screen(s: String, ask: (Pair<String, (String) -> Unit>) -> Unit) {
                 item { SearchFields() }
                 val video = Engine.videoMode
                 val active = if (video) Engine.videos else Engine.songs
-                val blank = if (video) Engine.videoUrl.isBlank() else Engine.songs.query.isBlank()
-                if (blank && active.items.isEmpty() && Engine.recent.isNotEmpty()) {
+                if (active.items.isEmpty() && active.status.isEmpty() && Engine.recent.isNotEmpty()) {
                     items(Engine.recent.groupBy { it.group }.toList(), key = { it.first }) { (group, songs) ->
                         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(pal.card2.copy(alpha = 0.55f)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (songs.all { it.trackId != null || it.error != null } && songs.any { it.trackId != null }) BatchHeader(group, songs, ask)
+                            if (songs.all { it.trackId != null || it.error != null } && songs.count { it.trackId != null } > 1) BatchHeader(group, songs, ask)
                             songs.forEach { key(it.key) { BatchRow(it, ask) } }
                         }
                     }
@@ -183,11 +207,14 @@ private fun Screen(s: String, ask: (Pair<String, (String) -> Unit>) -> Unit) {
                 feed(active)
             }
             else -> {
-                val shown = if (s == ALL) Library.tracks
-                else Library.lists[s].orEmpty().mapNotNull { id -> Library.tracks.find { it.id == id } }
-                items(shown, key = { it.id }) { t -> Song(t, shown, s, ask) }
+                val shown = if (s == ALL) Library.tracks.filter { !it.video }
+                else if (s == VIDEOS) Library.tracks.filter { it.video }
+                else Library.lists[s].orEmpty().asReversed().mapNotNull { id -> Library.tracks.find { it.id == id } }
+                items(shown, key = { it.id }) { t ->
+                    Song(t, shown, s, ask, t.id in picked) { picked = if (t.id in picked) picked - t.id else picked + t.id }
+                }
                 if (s != ALL && s != FAV && s in Library.lists) item {
-                    TextButton({ Nav.back(); Library.dropList(s) }) { Text("Видалити добірку") }
+                    TextButton({ Nav.back(); Library.dropList(s) }) { Text("Видалити добірку", color = DANGER) }
                 }
             }
         }
@@ -212,20 +239,20 @@ private fun LazyListScope.feed(f: Feed) {
 private val thumbs = java.util.concurrent.ConcurrentHashMap<String, ImageBitmap>()
 
 @Composable
-private fun Thumb(id: String) {
+private fun Thumb(id: String, width: Int = 160, height: Int = 90) {
     val image by produceState(thumbs[id], id) {
         if (value == null) value = withContext(Dispatchers.IO) {
             runCatching { javax.imageio.ImageIO.read(java.net.URL("https://i.ytimg.com/vi/$id/mqdefault.jpg")).toComposeImageBitmap() }.getOrNull()
         }?.also { thumbs[id] = it }
     }
-    Box(Modifier.size(160.dp, 90.dp).clip(RoundedCornerShape(12.dp)).background(pal.card2)) {
+    Box(Modifier.size(width.dp, height.dp).clip(RoundedCornerShape(12.dp)).background(pal.card2)) {
         image?.let { Image(it, null, Modifier.fillMaxSize()) }
     }
 }
 
 @Composable
 private fun FoundRow(f: Found, video: Boolean, group: String) {
-    val loading = Engine.recent.firstOrNull { it.source == f.id && it.trackId == null && it.error == null && !it.done }
+    val loading = Engine.recent.firstOrNull { it.source == (if (video) f.url else f.id) && it.trackId == null && it.error == null && !it.done }
     Column(Modifier.clip(RoundedCornerShape(12.dp)).background(pal.card)) {
     Row(
         Modifier.fillMaxWidth()
@@ -244,7 +271,7 @@ private fun FoundRow(f: Found, video: Boolean, group: String) {
             else Btn(Icons.Filled.Download) { Engine.download(f, group) }
         }
     }
-    if (!video && loading != null) Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) { Bar(loading.percent / 100f) }
+    if (loading != null) Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) { Bar(loading.percent / 100f) }
     }
 }
 
@@ -252,44 +279,61 @@ private fun FoundRow(f: Found, video: Boolean, group: String) {
 private fun Qualities() {
     Column(Modifier.padding(top = 6.dp)) {
         if (Engine.heights.isEmpty()) Text(Engine.videoMessage, color = pal.muted)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.SpaceBetween) {
             Engine.heights.forEach { h ->
-                Button({ pickFolder(Library.videoDir)?.let { Engine.video(h, it) } }, Modifier.weight(1f), contentPadding = PaddingValues(0.dp)) {
-                    Text("${h}p", fontSize = 11.sp, maxLines = 1)
-                }
+                OutlinedButton(
+                    { (if (Library.askVideo) pickFolder(Library.videoDir) else Library.videoDir)?.let { Engine.video(h, it) } },
+                    Modifier.size(56.dp), shape = CircleShape, contentPadding = PaddingValues(0.dp),
+                    border = BorderStroke(1.5.dp, pal.accent), colors = ButtonDefaults.outlinedButtonColors(contentColor = pal.text),
+                ) { Text("${h}p", fontSize = 11.sp, maxLines = 1) }
             }
         }
     }
 }
 
 @Composable
-private fun Song(t: Track, queue: List<Track>, screen: String, ask: (Pair<String, (String) -> Unit>) -> Unit) {
+private fun Song(t: Track, queue: List<Track>, screen: String, ask: (Pair<String, (String) -> Unit>) -> Unit, selected: Boolean = false, select: (() -> Unit)? = null) {
     val active = Player.current?.id == t.id
     val color by animateColorAsState(if (active) live else pal.text)
-    ContextMenuArea(items = {
-        buildList {
-            (listOf(FAV) + Library.lists.keys.filter { it != FAV }).forEach { n ->
-                add(ContextMenuItem("Додати: $n") { Library.setList(n, Library.lists[n].orEmpty() + t.id) })
+    var menu by remember { mutableStateOf(false) }
+    var at by remember { mutableStateOf(DpOffset.Zero) }
+    val window = LocalWindowInfo.current
+    Box(
+        Modifier.border(2.dp, if (selected) pal.accent else Color.Transparent, RoundedCornerShape(12.dp)).pointerInput(t.id) {
+            awaitPointerEventScope {
+                while (true) {
+                    val e = awaitPointerEvent()
+                    if (e.type == PointerEventType.Press && e.buttons.isSecondaryPressed) {
+                        val p = e.changes.first().position
+                        at = DpOffset(p.x.toDp(), (p.y - size.height).toDp())
+                        menu = true
+                    }
+                }
             }
-            if (screen != ALL) add(ContextMenuItem("Прибрати з добірки") { Library.setList(screen, Library.lists[screen].orEmpty() - t.id) })
-            add(ContextMenuItem("Скопіювати") { copyFile(File(t.file)) })
-            add(ContextMenuItem("Перейменувати") { ask("Нова назва" to { n -> Library.rename(t.id, n) }) })
-            add(ContextMenuItem("Видалити файл назавжди") { if (active) Player.stop(); Library.delete(t) })
-        }
-    }) {
-        Card({ Player.play(t, queue) }) {
+        },
+    ) {
+        Card(
+            {
+                if (select != null && window.keyboardModifiers.isCtrlPressed) select()
+                else if (t.playable) Player.play(t, queue) else java.awt.Desktop.getDesktop().open(File(t.file))
+            },
+            icon = if (t.video) Icons.Filled.Videocam else Icons.Filled.MusicNote,
+            thumb = if (t.video) t.thumb else "",
+        ) {
             Text(t.title, Modifier.weight(1f), color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (active && Player.playing) Equalizer()
+            if (t.video && t.asSong) Icon(Icons.Filled.MusicNote, null, Modifier.size(16.dp), tint = btn)
             if (t.id in Library.lists[FAV].orEmpty()) Icon(Icons.Filled.Favorite, null, Modifier.size(16.dp), tint = live)
-            Text(clock(Durations.of(t.file)), color = pal.muted, fontSize = 12.sp)
+            Text(clock(Durations.of(t.audio)), color = pal.muted, fontSize = 12.sp)
         }
+        TrackMenu(menu, at, listOf(t), screen, ask) { menu = false }
     }
 }
 
 @Composable
-private fun Pill(value: String, change: (String) -> Unit, fill: Color = pal.card2, modifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null, go: () -> Unit) {
+private fun Pill(value: String, change: (String) -> Unit, fill: Color = pal.card2, modifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null, leading: (@Composable () -> Unit)? = null, go: () -> Unit) {
     TextField(
-        value, change, modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(28.dp), trailingIcon = trailing,
+        value, change, modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(28.dp), trailingIcon = trailing, leadingIcon = leading,
         colors = TextFieldDefaults.colors(focusedContainerColor = fill, unfocusedContainerColor = fill,
             focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
         keyboardActions = KeyboardActions(onSearch = { go() }),
@@ -309,11 +353,16 @@ private fun SearchFields() {
         Pill(
             if (video) Engine.videoUrl else Engine.songs.query,
             { Engine.type(it) }, fill, Modifier.pasteImage { photos(listOf(it)) },
+            leading = {
+                Box(Modifier.pointerHoverIcon(PointerIcon.Default, overrideDescendants = true)) {
+                    Btn(Icons.Filled.Search, pal.muted) { Engine.enter() }
+                }
+            },
             trailing = {
                 Row(Modifier.padding(end = 8.dp).pointerHoverIcon(PointerIcon.Default, overrideDescendants = true), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Btn(Icons.Filled.Close, pal.muted) { Engine.clearField() }
                     Btn(Icons.Filled.Image, pal.muted) { photos(pickPhotos()) }
-                    Btn(Icons.Filled.Videocam, if (video) pal.text else btn) { Engine.videoMode = !video }
+                    Btn(Icons.Filled.Videocam, if (video) Color(0xFFFF1F1F) else btn) { Engine.toggleVideo() }
                 }
             },
         ) { Engine.enter() }
@@ -339,8 +388,7 @@ private fun BatchRow(item: BatchItem, ask: (Pair<String, (String) -> Unit>) -> U
             if (item.done) Icon(Icons.Filled.Check, null, tint = btn)
             if (item.error != null) Btn(Icons.Filled.Delete, color) { Engine.removeRecent(item.key) }
         }
-        if (item.error != null) Text(item.error, color = color, fontSize = 12.sp, maxLines = 2)
-        else if (item.trackId == null) {
+        if (item.error == null) if (item.trackId == null) {
             Text(if (item.done) "Завантажено" else "Завантаження ${item.percent}%", color = pal.muted, fontSize = 12.sp)
             if (!item.done) Bar(item.percent / 100f)
         }
@@ -354,14 +402,14 @@ private fun Btn(icon: ImageVector, tint: Color = btn, onClick: () -> Unit) {
 
 
 @Composable
-private fun Card(onClick: () -> Unit, icon: ImageVector = Icons.Filled.MusicNote, small: Boolean = true, content: @Composable RowScope.() -> Unit) {
+private fun Card(onClick: () -> Unit, icon: ImageVector = Icons.Filled.MusicNote, small: Boolean = true, thumb: String = "", content: @Composable RowScope.() -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(if (small) 12.dp else 20.dp)).background(pal.card)
             .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = if (small) 4.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(Modifier.size(if (small) 28.dp else 48.dp).clip(RoundedCornerShape(if (small) 8.dp else 14.dp)).background(pal.card2), contentAlignment = Alignment.Center) {
+        if (thumb.isNotEmpty()) Thumb(thumb, 96, 54) else Box(Modifier.size(if (small) 28.dp else 48.dp).clip(RoundedCornerShape(if (small) 8.dp else 14.dp)).background(pal.card2), contentAlignment = Alignment.Center) {
             Icon(icon, null, Modifier.size(if (small) 16.dp else 24.dp), tint = btn)
         }
         content()
@@ -387,7 +435,7 @@ private fun Equalizer() {
     val bars = listOf(500, 700, 600).map { ms ->
         anim.animateFloat(0.2f, 1f, infiniteRepeatable(tween(ms), RepeatMode.Reverse))
     }
-    val color = live
+    val color = pal.accent
     Canvas(Modifier.size(13.dp, 18.dp)) {
         val w = 3.dp.toPx()
         bars.forEachIndexed { i, v ->
@@ -463,9 +511,9 @@ private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) 
 private fun Settings() {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Section("Колір") {
-            Dots("Тема", PALETTES.indices.map { if (it == 6) Color.White else if (it == 7) Color.Black else (if (Library.neon) NEON_PALETTES else PALETTES)[it].accent }) { Library.theme = it; Library.save() }
-            Dots("Кнопки", (0..7).map { if (Library.neon) NEON_BUTTONS[it] else if (it == 6) Color.White else if (it == 7) Color.Black else PALETTES[it].accent }) { Library.button = it; Library.save() }
-            Dots("Активна пісня", BRIGHTS) { Library.bright = it; Library.save() }
+            Dots("Тема", DOTS) { Library.theme = it; Library.save() }
+            Dots("Кнопки", DOTS) { Library.button = it; Library.save() }
+            Dots("Активна пісня", DOTS) { Library.bright = it; Library.save() }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Неон", Modifier.weight(1f), color = pal.text)
                 Switch(Library.neon, { Library.neon = it; Library.save() })
@@ -474,10 +522,18 @@ private fun Settings() {
         Section("Папка завантажень") {
             Text("Папка для пісень", color = pal.text)
             Text(Library.dir.path, color = pal.muted)
-            Button({ pickFolder(Library.dir)?.let { Library.dir = it; Library.save(); Library.scan() } }) { Text("Папка за замовчуванням") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button({ pickFolder(Library.dir)?.let { Library.dir = it; Library.save(); Library.scan() } }) { Text("Папка за замовчуванням") }
+                Button({ Library.scan() }) { Text("Сканувати") }
+            }
             Text("Папка для відео", color = pal.text)
             Text(Library.videoDir.path, color = pal.muted)
-            Button({ pickFolder(Library.videoDir)?.let { Library.videoDir = it; Library.save() } }) { Text("Папка за замовчуванням") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button({ pickFolder(Library.videoDir)?.let { Library.videoDir = it; Library.save() } }) { Text("Папка за замовчуванням") }
+                Button({ Library.scanVideos() }) { Text("Сканувати") }
+                Checkbox(Library.askVideo, { Library.askVideo = it; Library.save() })
+                Text("Запитувати", color = pal.text)
+            }
         }
         Section("Ключ Gemini") {
             var key by remember { mutableStateOf(Gemini.key) }
@@ -497,36 +553,37 @@ private fun BatchHeader(group: String, songs: List<BatchItem>, ask: (Pair<String
     val done = songs.mapNotNull { item -> Library.tracks.find { it.id == item.trackId } }
     var menu by remember { mutableStateOf(false) }
     var sure by remember { mutableStateOf(false) }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
         Box {
-            Button({ menu = true }) { Text("Додати до плейлиста") }
+            Btn(Icons.Filled.PlaylistAdd) { menu = true }
             DropdownMenu(menu, { menu = false }) {
-                fun addTo(n: String) = Library.setList(n, Library.lists[n].orEmpty() + done.map { it.id })
-                (listOf("Улюблене") + Library.lists.keys.filter { it != "Улюблене" }).forEach { n ->
-                    DropdownMenuItem({ Text(n) }, { menu = false; addTo(n) })
+                val ids = done.map { it.id }
+                (listOf(FAV) + Library.lists.keys.filter { it != FAV }.sorted()).forEach { n ->
+                    DropdownMenuItem({ Text(n) }, { menu = false; Library.addTo(n, ids) })
                 }
-                DropdownMenuItem({ Text("Новий плейлист…") }, { menu = false; ask("Нова добірка" to { n -> addTo(n) }) })
+                DropdownMenuItem({ Text("＋ Нова добірка") }, { menu = false; ask("Нова добірка" to { n -> Library.addTo(n, ids) }) })
             }
         }
-        Button({ copyFiles(done.map { File(it.file) }) }) { Text("Скопіювати") }
-        Button({
+        Btn(Icons.Filled.ContentCopy) { copyFiles(done.map { File(it.file) }) }
+        Btn(if (sure) Icons.Filled.DeleteForever else Icons.Filled.Delete, DANGER) {
             if (!sure) sure = true else {
                 if (done.any { it.id == Player.current?.id }) Player.stop()
                 done.forEach(Library::delete)
                 Engine.clearGroup(group)
             }
-        }) { Text(if (sure) "Точно видалити?" else "Видалити") }
+        }
+        if (sure) Text("Натисніть ще раз", color = DANGER, fontSize = 11.sp)
     }
 }
 
-
 @Composable
 private fun PlayerBar(onSettings: () -> Unit, onSearch: () -> Unit, onNew: () -> Unit, onNow: () -> Unit) {
+    val ink = if (pal.card.luminance() > 0.5f) Color.Black else Color.White
     Column(Modifier.width(380.dp).fillMaxHeight().background(pal.card).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Btn(Icons.Filled.PlaylistAdd, onClick = onNew)
-            IconButton(onSearch, Modifier.size(56.dp)) { Icon(Icons.Filled.TravelExplore, null, Modifier.size(34.dp), tint = btn) }
-            Btn(Icons.Filled.Settings, onClick = onSettings)
+            Btn(Icons.Filled.PlaylistAdd, ink, onNew)
+            IconButton(onSearch, Modifier.size(56.dp)) { Icon(Icons.Filled.TravelExplore, null, Modifier.size(34.dp), tint = ink) }
+            Btn(Icons.Filled.Settings, ink, onSettings)
         }
         Bar(Library.volume, onChange = { Player.volume(it) }, onDone = { Library.save() })
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -537,7 +594,7 @@ private fun PlayerBar(onSettings: () -> Unit, onSearch: () -> Unit, onNew: () ->
             fontSize = 18.sp, maxLines = 1, modifier = Modifier.padding(top = 8.dp, bottom = 10.dp).basicMarquee(),
         )
         Seek()
-        val total = Player.current?.let { Durations.of(it.file) } ?: 0
+        val total = Player.current?.let { Durations.of(it.audio) } ?: 0
         Row(Modifier.fillMaxWidth().offset(y = (-5).dp), Arrangement.SpaceBetween) {
             Text(if (total > 0) clock((Player.position * total).toInt()).ifEmpty { "0:00" } else "", color = pal.muted, fontSize = 12.sp)
             Text(clock(total), color = pal.muted, fontSize = 12.sp)

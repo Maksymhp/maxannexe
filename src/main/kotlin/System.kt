@@ -7,7 +7,6 @@ import java.awt.datatransfer.Transferable
 import java.awt.image.BufferedImage
 import java.io.File
 import javax.imageio.ImageIO
-import javax.swing.JFileChooser
 
 private val clipboard get() = Toolkit.getDefaultToolkit().systemClipboard
 
@@ -41,13 +40,6 @@ fun copyFiles(files: List<File>) {
     clipboard.setContents(content, null)
 }
 
-private fun choose(start: File?, mode: Int): File? {
-    val chooser = JFileChooser(start)
-    chooser.fileSelectionMode = mode
-    return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
-}
-
-fun pickFolder(start: File?) = choose(start, JFileChooser.DIRECTORIES_ONLY)
 fun pickPhotos(): List<File> {
     val dialog = java.awt.FileDialog(null as java.awt.Frame?, "Виберіть до 10 зображень", java.awt.FileDialog.LOAD)
     dialog.isMultipleMode = true

@@ -72,7 +72,8 @@ try:
         with ytengine._yt.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(a["url"], download=cmd == "video")
         hs = {f.get("height") for f in info.get("formats", []) if f.get("vcodec") != "none"}
-        r = {"title": info.get("title", ""), "heights": sorted((x for x in hs if x and x >= 144), reverse=True)}
+        saved = (info.get("requested_downloads") or [{}])[0].get("filepath", "")
+        r = {"file": saved, "id": info.get("id", ""), "title": info.get("title", ""), "heights": sorted((x for x in hs if x and x >= 144), reverse=True)}
     elif cmd == "download":
         r = ytengine.download(a["url"], a["id"], True, a.get("out", a["dir"]), Progress())
     else:

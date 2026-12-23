@@ -109,6 +109,12 @@ object Engine {
         else { songs.query = text; if (text.isBlank()) songs.clear() }
     }
 
+    fun toggleVideo() {
+        videoMode = !videoMode
+        if (videoMode) { videoUrl = songs.query; videos.clear() } else { songs.query = videoUrl; songs.clear() }
+        heights = emptyList(); videoMessage = ""; probed = ""
+    }
+
     fun clearField() {
         type("")
         if (videoMode) { heights = emptyList(); videoMessage = ""; probed = "" }
@@ -149,10 +155,10 @@ object Engine {
         }
     }
 
-    private fun match(photo: File): List<Found> {
-        val (title, channel) = Gemini.recognize(photo)
-        return (run(JSONObject().put("cmd", "match").put("title", title).put("channel", channel)) as JSONArray).found()
-    }
+    private fun search(name: Pair<String, String>) =
+        (run(JSONObject().put("cmd", "match").put("title", name.first).put("channel", name.second)) as JSONArray).found()
+
+    private fun match(photo: File) = search(Gemini.recognize(photo))
 
     fun videoPhoto(photo: File) {
         videos.clear()
@@ -204,23 +210,34 @@ object Engine {
             val key = add("Розпізнаю…", group)
             pool.execute {
                 runCatching {
-                    val best = match(photo).first()
+                    val name = Gemini.recognize(photo)
+                    change(key) { it.copy(title = "${name.first} ${name.second}".trim()) }
+                    val best = search(name).first()
                     change(key) { it.copy(title = best.title) }
                     fetch(best, key)
-                }.onFailure { failed(key, it) }
+                }.onFailure { e ->
+                    change(key) { if (it.title == "Розпізнаю…") it.copy(title = photo.nameWithoutExtension) else it }
+                    failed(key, e)
+                }
             }
         }
     }
 
     fun video(height: Int, folder: File) {
-        val key = add(videoTitle, "video-$nextKey")
+        val key = add(videoTitle, "video-$nextKey", probed)
         val cmd = JSONObject().put("cmd", "video").put("url", probed).put("height", height).put("out", folder.path)
         heights = emptyList()
         videoMessage = ""
-        videos.clear()
+        probed = ""
         pool.execute {
-            runCatching { run(cmd) { p -> change(key) { it.copy(percent = p) } } }
-                .onSuccess { change(key) { it.copy(done = true) } }
+            runCatching { run(cmd) { p -> change(key) { it.copy(percent = p) } } as JSONObject }
+                .onSuccess { o ->
+                    val source = o.optString("id")
+                    val path = o.getString("file")
+                    val track = Track("v-$source-$height", o.getString("title"), path, video = true, thumb = source)
+                    ui { Library.add(track) }
+                    change(key) { it.copy(trackId = track.id, done = true) }
+                }
                 .onFailure { failed(key, it) }
         }
     }

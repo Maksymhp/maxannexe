@@ -3,7 +3,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-data class Track(val id: String, val title: String, val file: String)
+data class Track(val id: String, val title: String, val file: String, val video: Boolean = false, val asSong: Boolean = false, val thumb: String = "", val added: Long = 0) {
+    val playable get() = !video || asSong
+    /** Для відео грає окрема звукова доріжка: так підходить будь-яка якість і кодек. */
+    val audio get() = if (video) File(Library.home, ".audio/${id.replace(Regex("[^\\w-]"), "_")}.mp3").path else file
+}
 
 object Library {
     val home = File(System.getProperty("user.home"), "Music/maxannmussic").apply { mkdirs() }
@@ -12,6 +16,7 @@ object Library {
     var videoDir by mutableStateOf(File(System.getProperty("user.home"), "Videos"))
     var neon by mutableStateOf(false)
     var button by mutableStateOf(-1)
+    var askVideo by mutableStateOf(true)
     var volume by mutableStateOf(1f)
     var tracks by mutableStateOf(listOf<Track>())
         private set
@@ -26,17 +31,20 @@ object Library {
         theme = o.optInt("theme", theme)
         bright = o.optInt("bright", bright)
         neon = o.optBoolean("neon")
+        askVideo = o.optBoolean("askVideo", true)
         button = o.optInt("button", -1)
         volume = o.optDouble("volume", 1.0).toFloat()
         dir = o.optString("dir").takeIf { it.isNotEmpty() }?.let(::File)?.takeIf { it.isDirectory } ?: home
         o.optString("videoDir").takeIf { it.isNotEmpty() }?.let { videoDir = File(it) }
         val t = o.optJSONObject("tracks") ?: JSONObject()
-        val known = t.keySet().map { Track(it, t.getJSONObject(it).getString("title"), home.resolve(t.getJSONObject(it).getString("file")).path) }
+        val known = t.keySet().map { Track(it, t.getJSONObject(it).getString("title"), home.resolve(t.getJSONObject(it).getString("file")).path,
+            t.getJSONObject(it).optBoolean("video"), t.getJSONObject(it).optBoolean("asSong"), t.getJSONObject(it).optString("thumb"),
+            t.getJSONObject(it).optLong("added")) }
             .filter { File(it.file).isFile }
         val names = known.map { it.file }.toSet()
         val fresh = dir.listFiles().orEmpty().filter { it.extension.equals("mp3", true) && it.path !in names }
             .map { Track(it.name, it.nameWithoutExtension, it.path) }
-        tracks = known + fresh
+        tracks = sorted(known + fresh)
         val l = o.optJSONObject("lists") ?: JSONObject()
         lists = l.keySet().associateWith { k -> l.getJSONArray(k).let { a -> List(a.length()) { a.getString(it) } } }
         save()
@@ -44,13 +52,56 @@ object Library {
 
     fun save() {
         val t = JSONObject()
-        tracks.forEach { t.put(it.id, JSONObject().put("title", it.title).put("file", it.file)) }
+        tracks.forEach { t.put(it.id, JSONObject().put("title", it.title).put("file", it.file).put("video", it.video).put("asSong", it.asSong).put("thumb", it.thumb).put("added", it.added)) }
         val l = JSONObject()
         lists.forEach { (k, v) -> l.put(k, JSONArray(v)) }
-        db.writeText(JSONObject().put("tracks", t).put("lists", l).put("theme", theme).put("bright", bright).put("neon", neon).put("button", button).put("volume", volume.toDouble()).put("dir", dir.path).put("videoDir", videoDir.path).toString(1))
+        db.writeText(JSONObject().put("tracks", t).put("lists", l).put("theme", theme).put("bright", bright).put("neon", neon).put("askVideo", askVideo).put("button", button).put("volume", volume.toDouble()).put("dir", dir.path).put("videoDir", videoDir.path).toString(1))
     }
 
-    fun add(t: Track) { tracks = tracks.filter { it.id != t.id && it.file != t.file } + t; save() }
+    fun add(t: Track) { tracks = sorted(tracks.filter { it.id != t.id && it.file != t.file } + t.copy(added = System.currentTimeMillis())); save() }
+    fun scanVideos() {
+        val names = tracks.map { it.file }.toSet()
+        val fresh = videoDir.listFiles().orEmpty().filter { it.extension.lowercase() in listOf("mp4", "mkv", "webm") && it.path !in names }
+            .map { Track(it.path, it.nameWithoutExtension, it.path, video = true) }
+        tracks = sorted(tracks + fresh)
+        save()
+    }
+
+    /** Галочка «Пісня»: за першого ввімкнення ffmpeg дістає звук із відео. */
+    fun toggleSong(t: Track) {
+        fun set(value: Boolean) { tracks = tracks.map { if (it.id == t.id) it.copy(asSong = value) else it }; save() }
+        if (t.asSong) { set(false); return }
+        if (File(t.audio).isFile) { set(true); return }
+        kotlin.concurrent.thread(isDaemon = true) {
+            val out = File(t.audio).apply { parentFile.mkdirs() }
+            val part = File(out.path + ".part.mp3")
+            val ok = runCatching {
+                val ffmpeg = File(System.getProperty("compose.application.resources.dir"), "python/ffmpeg.exe").path
+                ProcessBuilder(ffmpeg, "-y", "-i", t.file, "-vn", "-b:a", "192k", part.path)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start().waitFor() == 0 && part.renameTo(out)
+            }.getOrDefault(false)
+            if (ok) javax.swing.SwingUtilities.invokeLater { set(true) }
+        }
+    }
+
+    /** Нові зверху; для старих записів без часу беремо дату файлу. */
+    private fun sorted(all: List<Track>) =
+        all.map { if (it.added > 0) it else it.copy(added = File(it.file).lastModified()) }.sortedByDescending { it.added }
+
+    /** Пісня чи відео може бути лише в одній добірці (улюблене окремо). */
+    fun addTo(name: String, ids: List<String>) {
+        if (name == FAVORITES) { favorite(ids, true); return }
+        val cleared = lists.mapValues { (k, v) -> if (k == FAVORITES) v else v - ids.toSet() }
+        lists = cleared + (name to cleared[name].orEmpty() + ids)
+        save()
+    }
+
+    fun favorite(ids: List<String>, on: Boolean) {
+        val rest = lists[FAVORITES].orEmpty() - ids.toSet()
+        setList(FAVORITES, if (on) rest + ids else rest)
+    }
+
     fun setList(name: String, ids: List<String>) { lists = lists + (name to ids.distinct()); save() }
     fun dropList(name: String) { lists = lists - name; save() }
     fun rename(id: String, title: String) { tracks = tracks.map { if (it.id == id) it.copy(title = title) else it }; save() }

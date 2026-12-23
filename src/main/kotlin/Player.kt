@@ -30,7 +30,7 @@ object Player {
     private fun fx(block: () -> Unit) = Platform.runLater(block)
 
     fun play(t: Track, from: List<Track>) {
-        queue = from
+        queue = from.filter { it.playable }
         if (current?.id == t.id && mp != null) { toggle(); return }
         current = t
         position = 0f
@@ -39,7 +39,7 @@ object Player {
             mp = null
             playing = false
             runCatching {
-                val p = MediaPlayer(Media(File(t.file).toURI().toString()))
+                val p = MediaPlayer(Media(File(t.audio).toURI().toString()))
                 p.volume = Library.volume.toDouble()
                 p.setOnPlaying { playing = true }
                 p.setOnPaused { playing = false }
@@ -57,7 +57,7 @@ object Player {
 
     fun toggle() {
         Engine.preparing?.let { return }
-        if (current == null) Library.tracks.firstOrNull()?.let { play(it, Library.tracks) }
+        if (current == null) Library.tracks.firstOrNull { it.playable }?.let { play(it, Library.tracks) }
         else fx { if (playing) mp?.pause() else mp?.play() }
     }
 
