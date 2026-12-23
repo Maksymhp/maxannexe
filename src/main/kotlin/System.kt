@@ -49,8 +49,9 @@ private fun choose(start: File?, mode: Int): File? {
 
 fun pickFolder(start: File?) = choose(start, JFileChooser.DIRECTORIES_ONLY)
 fun pickPhotos(): List<File> {
-    val chooser = JFileChooser()
-    chooser.isMultiSelectionEnabled = true
-    chooser.fileFilter = javax.swing.filechooser.FileNameExtensionFilter("Зображення (до 10)", "png", "jpg", "jpeg")
-    return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFiles.take(10) else emptyList()
+    val dialog = java.awt.FileDialog(null as java.awt.Frame?, "Виберіть до 10 зображень", java.awt.FileDialog.LOAD)
+    dialog.isMultipleMode = true
+    dialog.file = "*.png;*.jpg;*.jpeg"
+    dialog.isVisible = true
+    return dialog.files.take(10)
 }

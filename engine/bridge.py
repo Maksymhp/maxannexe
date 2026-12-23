@@ -1,4 +1,5 @@
-import json, os, sys
+import json, os, re, sys
+from difflib import SequenceMatcher
 import ytengine
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -13,20 +14,49 @@ class Progress:
     def onProgress(self, p): send("P", p)
     def cancelled(self): return False
 
+def find(q, n):
+    return json.loads(ytengine.search("ytsearch%d:%s" % (n, q)))["entries"]
+
+def norm(t):
+    return " ".join(re.sub(r"\(.*?\)|\[.*?\]|[^\w\s]", " ", (t or "").lower()).split())
+
+def songs(entries):
+    seen, result = set(), []
+    for e in entries:
+        key = norm(e.get("title"))
+        if key not in seen and 60 <= (e.get("duration") or 200) <= 600:
+            seen.add(key)
+            result.append(e)
+    return result
+
+def match(title, channel):
+    found = {e["id"]: e for q in (f"{title} {channel}".strip(), title) for e in find(q, 15)}
+    def like(x, y):
+        return SequenceMatcher(None, (x or "").lower(), (y or "").lower()).ratio()
+    def score(e):
+        s = like(title, e.get("title"))
+        return s + 1.5 * like(channel, e.get("channel") or e.get("uploader")) if channel else s
+    return sorted(found.values(), key=score, reverse=True)[:5]
+
 try:
     a = json.loads(sys.stdin.readline())
     cmd = a["cmd"]
     ytengine.init(os.path.join(here, "ffmpeg.exe"), "", os.path.join(a["dir"], ".ytdlp"))
+    n = a.get("n", 20)
     if cmd == "search":
         q = a["q"]
         if "list=" in q:
-            r = json.loads(ytengine.playlist(q.split("list=")[1].split("&")[0], 200))["entries"]
+            r = json.loads(ytengine.playlist(q.split("list=")[1].split("&")[0], n))["entries"]
         elif q.startswith("http"):
             r = [dict(json.loads(ytengine.meta(q)), url=q)]
         else:
-            r = json.loads(ytengine.search("ytsearch15:" + q))["entries"]
+            r = find(q, n)
     elif cmd == "charts":
-        r = json.loads(ytengine.charts("", 0))["entries"]
+        q = a["q"]
+        first = [] if q else json.loads(ytengine.charts("", 0))["entries"]
+        r = songs(first + find((q or "top hits") + " music", n))
+    elif cmd == "match":
+        r = match(a["title"], a.get("channel", ""))
     elif cmd in ("formats", "video"):
         opts = {"quiet": True, "noprogress": True, "no_warnings": True, "noplaylist": True,
                 "ffmpeg_location": os.path.join(here, "ffmpeg.exe")}

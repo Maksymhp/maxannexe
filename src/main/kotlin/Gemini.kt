@@ -19,21 +19,26 @@ object Gemini {
         keyFile.writeText(key)
     }
 
-    fun recognize(photo: File): String {
+    fun recognize(photo: File): Pair<String, String> {
         check(key.isNotEmpty()) { "Вставте ключ Gemini в налаштуваннях" }
-        return ask(photo)
+        val o = JSONObject(ask(photo).removePrefix("```json").removeSuffix("```").trim())
+        val title = o.optString("title").trim()
+        check(title.isNotEmpty()) { "Не вдалося прочитати назву" }
+        return title to o.optString("channel").trim()
     }
 
     private fun ask(photo: File): String {
-        val prompt = "This image is usually a screenshot of a YouTube video. Copy the video title and channel name EXACTLY as visible, " +
-            "keeping words like cover, remix, live and the original language. Never replace them with the original song or artist. " +
-            "Reply with one line only: title channel. Only if no text is visible, identify the song: artist - title."
+        val prompt = "Read this screenshot, usually from YouTube. Return JSON {\"title\": string, \"channel\": string}. " +
+            "title: the title of the main video, copied character for character in its original language, including cover, remix, live, feat. " +
+            "channel: the channel name shown next to the avatar under that title, or an empty string. " +
+            "Ignore recommendations, comments, view counts, dates and buttons. Do not translate, correct or replace anything with the original song. " +
+            "If there is no text at all, identify the song and put artist - song in title."
         require(photo.length() < 15_000_000) { "Фото завелике" }
         val mime = if (photo.extension.equals("png", true)) "image/png" else "image/jpeg"
         val data = Base64.getEncoder().encodeToString(photo.readBytes())
         val parts = JSONArray().put(JSONObject().put("text", prompt))
             .put(JSONObject().put("inline_data", JSONObject().put("mime_type", mime).put("data", data)))
-        val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", parts))).toString()
+        val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", parts))).put("generationConfig", JSONObject().put("temperature", 0).put("responseMimeType", "application/json")).toString()
         var last = ""
         for (model in listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")) {
             val request = HttpRequest.newBuilder(URI("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"))

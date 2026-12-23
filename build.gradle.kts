@@ -17,6 +17,7 @@ kotlin { jvmToolchain(17) }
 compose.desktop {
     application {
         mainClass = "MainKt"
+        jvmArgs += listOf("-Xms256m", "-XX:+UseZGC")  // без пауз збирача сміття
         jvmArgs += "-Dprism.order=sw"  // JavaFX лише для звуку: не займає відеокарту
         nativeDistributions {
             packageName = "Maxann"
